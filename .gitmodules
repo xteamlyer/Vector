@@ -1,6 +1,3 @@
-[submodule "external/lsplant"]
-	path = external/lsplant
-	url = https://github.com/HSSkyBoy/LSPlant.git
 [submodule "external/dobby"]
 	path = external/dobby
 	url = https://github.com/HSSkyBoy/Dobby.git

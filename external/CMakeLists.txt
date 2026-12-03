@@ -23,10 +23,16 @@ option(DOBBY_GENERATE_SHARED OFF)
 
 add_subdirectory(dobby)
 add_subdirectory(fmt)
-add_subdirectory(lsplant/lsplant/src/main/jni)
-target_compile_options(lsplant_static PUBLIC -Wno-gnu-anonymous-struct
-	# lsplant.cc's `operator""_uarr()` is a string literal operator template, which is a GNU
-	# extension clang warns about under -Wpedantic. Upstream code we do not own, and the
-	# warning was printed once per ABI on every build.
-	-Wno-gnu-string-literal-operator-template)
+if (NOT TARGET lsplant_static)
+	if (DEFINED LSPLANT_ROOT AND EXISTS "${LSPLANT_ROOT}/lsplant/src/main/jni/CMakeLists.txt")
+		add_subdirectory("${LSPLANT_ROOT}/lsplant/src/main/jni" "${CMAKE_CURRENT_BINARY_DIR}/lsplant")
+	endif ()
+endif ()
+if (TARGET lsplant_static)
+	target_compile_options(lsplant_static PUBLIC -Wno-gnu-anonymous-struct
+		# lsplant.cc's `operator""_uarr()` is a string literal operator template, which is a GNU
+		# extension clang warns about under -Wpedantic. Upstream code we do not own, and the
+		# warning was printed once per ABI on every build.
+		-Wno-gnu-string-literal-operator-template)
+endif ()
 target_compile_definitions(fmt-header-only INTERFACE FMT_USE_LOCALE=0 FMT_USE_FLOAT=0 FMT_USE_DOUBLE=0 FMT_USE_LONG_DOUBLE=0 FMT_USE_BITINT=0)
