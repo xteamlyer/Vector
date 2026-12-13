@@ -23,6 +23,10 @@ Adaptation: <why a direct cherry-pick was not used>
 
 ## Current backport map
 
+### 2026-12-13 update
+
+- `7afa2b83a37c53403fb06b95045e5875344dd52c`: advance LSPlant from `7a768e31` to `2d22a122` (SetStatus initialization race and Android 13+ memory-shared method flags) and libxposed-service from `33189408` to `0cfe0a4c` (102.0.1 Direct Boot provider). Retain the existing SR daemon, Manager, IPC and build toolchain. Compose, SDK and unrelated dependency updates are excluded.
+
 ### 2026-11-06 update
 
 - `569048119f0c1071b3d5069b645cfd4526b7ee8e`: retained the daemon lock and channel through a VM shutdown hook, preserving SR private-file preparation and the separate reinjection lease.
