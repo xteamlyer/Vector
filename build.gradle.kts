@@ -110,6 +110,9 @@ subprojects {
                 val args =
                     listOf(
                         "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+                        // LSPlant uses headers and named project modules, not `import std`.
+                        // Prevent CMake from synthesizing host libstdc++ modules for Android.
+                        "-DCMAKE_CXX_MODULE_STD=OFF",
                         "-DVECTOR_ROOT=${rootDir.absolutePath}",
                         // Enforce 16 KB page size alignment for Android 15+ compatibility
                         "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384",

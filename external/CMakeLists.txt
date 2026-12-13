@@ -19,6 +19,8 @@ target_include_directories(xz_static PRIVATE ${XZ_INCLUDES})
 option(LSPLANT_BUILD_SHARED OFF)
 option(Plugin.SymbolResolver OFF)
 option(FMT_INSTALL OFF)
+# Only fmt-header-only is used; do not build its optional import-std module.
+set(FMT_MODULE OFF CACHE BOOL "Build fmt C++ module" FORCE)
 
 add_subdirectory(dobby)
 add_subdirectory(fmt)

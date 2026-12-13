@@ -25,6 +25,8 @@ Adaptation: <why a direct cherry-pick was not used>
 
 ### 2026-12-13 update
 
+- Build compatibility: disable CMake-generated standard-library modules for Android cross-compilation (`CMAKE_CXX_MODULE_STD=OFF`) and fmt’s unused module target. Keep named project modules, the NDK libc++ runtime and the existing NDK/AGP/Gradle versions. This avoids CMake selecting host GCC standard-library sources in the LSPlant build.
+
 - `6f6b976e3315c158d501f743c3c609e80cae7ec8`: adapt the mirror snapshot plus official paginated catalogue, channel-specific freshness checks, stale APK invalidation, site-first detail fallback and resilient catalogue caching to the legacy Java Manager. Page-only entries remain visible and fetch details on demand. Retain the existing UI, disk snapshot and README fallback; Compose StoreRepository, automatic installed-record hydration and shared UI library are excluded.
 
 - `7afa2b83a37c53403fb06b95045e5875344dd52c`: advance LSPlant from `7a768e31` to `2d22a122` (SetStatus initialization race and Android 13+ memory-shared method flags) and libxposed-service from `33189408` to `0cfe0a4c` (102.0.1 Direct Boot provider). Retain the existing SR daemon, Manager, IPC and build toolchain. Compose, SDK and unrelated dependency updates are excluded.
