@@ -324,10 +324,10 @@ public class RepoFragment extends BaseFragment implements RepoLoader.RepoListene
             Instant instant;
             channel = App.getPreferences().getString("update_channel", channels[0]);
             var latestReleaseTime = repoLoader.getLatestReleaseTime(module.getName(), channel);
-            instant = Instant.parse(latestReleaseTime != null ? latestReleaseTime : module.getLatestReleaseTime());
+            instant = OnlineModule.releaseInstant(latestReleaseTime != null ? latestReleaseTime : module.getLatestReleaseTime());
             var formatter = DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT)
                     .withLocale(App.getLocale()).withZone(ZoneId.systemDefault());
-            holder.publishedTime.setText(String.format(getString(R.string.module_repo_updated_time), formatter.format(instant)));
+            holder.publishedTime.setText(Instant.MIN.equals(instant) ? "" : String.format(getString(R.string.module_repo_updated_time), formatter.format(instant)));
             SpannableStringBuilder sb = new SpannableStringBuilder();
 
             String summary = module.getSummary();
@@ -394,7 +394,7 @@ public class RepoFragment extends BaseFragment implements RepoLoader.RepoListene
             boolean upgradableFirst = App.getPreferences().getBoolean("upgradable_first", true);
             var ignoredUpdates = ModuleUtil.getIgnoredModuleUpdates();
             ConcurrentHashMap<String, Boolean> upgradable = new ConcurrentHashMap<>();
-            fullList = modules.parallelStream().filter((onlineModule -> !onlineModule.isHide() && !(repoLoader.getReleases(onlineModule.getName()) != null && repoLoader.getReleases(onlineModule.getName()).isEmpty())))
+            fullList = modules.parallelStream().filter((onlineModule -> !Boolean.TRUE.equals(onlineModule.isHide()) && onlineModule.hasCatalogueRelease()))
                     .sorted((a, b) -> {
                         if (upgradableFirst) {
                             var aUpgrade = upgradable.computeIfAbsent(a.getName(), n -> getUpgradableVer(a, ignoredUpdates) != null);
@@ -405,7 +405,7 @@ public class RepoFragment extends BaseFragment implements RepoLoader.RepoListene
                         if (sort == 0) {
                             return labelComparator.compare(a.getDescription(), b.getDescription());
                         } else {
-                            return Instant.parse(repoLoader.getLatestReleaseTime(b.getName(), channel)).compareTo(Instant.parse(repoLoader.getLatestReleaseTime(a.getName(), channel)));
+                            return OnlineModule.releaseInstant(repoLoader.getLatestReleaseTime(b.getName(), channel)).compareTo(OnlineModule.releaseInstant(repoLoader.getLatestReleaseTime(a.getName(), channel)));
                         }
                     }).collect(Collectors.toList());
             String queryStr = searchView != null ? searchView.getQuery().toString() : "";
