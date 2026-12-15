@@ -52,6 +52,7 @@ object VectorIPC {
       }
       socket.connect(LocalSocketAddress(cliSocket, LocalSocketAddress.Namespace.FILESYSTEM))
 
+      if (request.command == "stop") socket.soTimeout = 2500
       val output = DataOutputStream(socket.outputStream)
       val input = DataInputStream(socket.inputStream)
 
@@ -65,6 +66,12 @@ object VectorIPC {
       // Read Response
       val responseJson = input.readUTF()
       val response = gson.fromJson(responseJson, CliResponse::class.java)
+
+      // The server holds this connection through exitProcess and lock release.
+      if (request.command == "stop" && response.success) {
+        socket.soTimeout = 750
+        check(input.read() == -1) { "Unexpected stop response" }
+      }
 
       // Handle Log Streaming
       if (response.isFdAttached) {
@@ -224,6 +231,10 @@ class Cli : Callable<Int> {
       if (uid != 0) {
         System.err.println("Permission denied: Vector CLI must run as root.")
         exitProcess(1)
+      }
+      if (args.contentEquals(arrayOf("stop", "--emulated-soft-reboot"))) {
+        val response = VectorIPC.transmit(CliRequest("stop", "emulated-soft-reboot"))
+        exitProcess(if (response.success) 0 else 1)
       }
       val mainThread = Thread.currentThread()
       Runtime.getRuntime()

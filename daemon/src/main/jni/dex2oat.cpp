@@ -5,6 +5,7 @@
 #include <sched.h>
 #include <stdlib.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -43,7 +44,22 @@ static void bind_mount_wrapper(const char *source, const char *target) {
     }
 }
 
-static void apply_mounts(bool enabled, const char *dex2oat32, bool has32, const char *dex2oat64,
+// Stop at the first layer not owned by this module.
+static bool detach_wrapper(const char *target, const char *source) {
+    if (!target) return true;
+    struct stat wrapper{}, current{};
+    if (stat(source, &wrapper) != 0) return false;
+    for (;;) {
+        if (stat(target, &current) != 0) return errno == ENOENT;
+        if (current.st_dev != wrapper.st_dev || current.st_ino != wrapper.st_ino) return true;
+        if (umount2(target, MNT_DETACH) != 0) {
+            PLOGE("detach wrapper %s", target);
+            return false;
+        }
+    }
+}
+
+static bool apply_mounts(bool enabled, const char *dex2oat32, bool has32, const char *dex2oat64,
                          bool has64, const char *r32p, const char *d32p, const char *r64p,
                          const char *d64p) {
     if (enabled) {
@@ -66,14 +82,21 @@ static void apply_mounts(bool enabled, const char *dex2oat32, bool has32, const 
         }
     } else {
         LOGI("Disable dex2oat wrapper");
-        unmount_all(r32p);
-        unmount_all(d32p);
-        unmount_all(r64p);
-        unmount_all(d64p);
+        bool ok = true;
+        if (has32) {
+            ok &= detach_wrapper(r32p, dex2oat32);
+            ok &= detach_wrapper(d32p, dex2oat32);
+        }
+        if (has64) {
+            ok &= detach_wrapper(r64p, dex2oat64);
+            ok &= detach_wrapper(d64p, dex2oat64);
+        }
+        return ok && (has32 || has64);
     }
+    return true;
 }
 
-extern "C" JNIEXPORT void JNICALL Java_org_matrix_vector_daemon_env_Dex2OatServer_doMountNative(
+extern "C" JNIEXPORT jboolean JNICALL Java_org_matrix_vector_daemon_env_Dex2OatServer_doMountNative(
     JNIEnv *env, jobject, jboolean enabled, jstring r32, jstring d32, jstring r64, jstring d64) {
     char dex2oat32[PATH_MAX] = {};
     char dex2oat64[PATH_MAX] = {};
@@ -98,7 +121,7 @@ extern "C" JNIEXPORT void JNICALL Java_org_matrix_vector_daemon_env_Dex2OatServe
         if (d64p) env->ReleaseStringUTFChars(d64, d64p);
     };
 
-    apply_mounts(enabled, dex2oat32, has32, dex2oat64, has64, r32p, d32p, r64p, d64p);
+    const bool local_ok = apply_mounts(enabled, dex2oat32, has32, dex2oat64, has64, r32p, d32p, r64p, d64p);
 
     pid_t pid = fork();
     if (pid > 0) {  // Parent process
@@ -122,10 +145,11 @@ extern "C" JNIEXPORT void JNICALL Java_org_matrix_vector_daemon_env_Dex2OatServe
         }
 
         release_strings();
+        return local_ok && waited == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
     } else if (pid < 0) {
         PLOGE("fork dex2oat mount namespace child");
         release_strings();
-    } else if (pid == 0) {  // Child process
+    } else {  // Child process
         UniqueFd ns(open("/proc/1/ns/mnt", O_RDONLY));
         if (ns < 0) {
             PLOGE("open /proc/1/ns/mnt");
@@ -136,14 +160,15 @@ extern "C" JNIEXPORT void JNICALL Java_org_matrix_vector_daemon_env_Dex2OatServe
             _exit(1);
         }
 
-        apply_mounts(enabled, dex2oat32, has32, dex2oat64, has64, r32p, d32p, r64p, d64p);
+        const bool global_ok = apply_mounts(enabled, dex2oat32, has32, dex2oat64, has64, r32p, d32p, r64p, d64p);
 
         // Do not mutate dalvik.vm.dex2oat-flags here.
         // doMount(false) can be a temporary cleanup step during soft restart
         // recovery, not necessarily a final wrapper failure. Runtime set/delete
         // of this property can leave property-area hole traces.
-        _exit(0);
+        _exit(global_ok ? 0 : 1);
     }
+    return JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
