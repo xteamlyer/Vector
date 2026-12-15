@@ -3,7 +3,7 @@
 tmpDaemonApk="/data/local/tmp/daemon.apk"
 
 # Safely check for debug APK and set classpath
-if [ -r "$tmpDaemonApk" ]; then
+if [ "@DEBUG@" = "true" ] && [ -r "$tmpDaemonApk" ]; then
 	java_options="-Djava.class.path=$tmpDaemonApk"
 else
 	dex_path=""

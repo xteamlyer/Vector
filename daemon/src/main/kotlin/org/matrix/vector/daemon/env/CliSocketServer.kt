@@ -19,6 +19,7 @@ private const val TAG = "VectorCliSever"
 
 object CliSocketServer {
 
+  private val stopping = java.util.concurrent.atomic.AtomicBoolean()
   private var isRunning = false
 
   fun start() {
@@ -93,6 +94,22 @@ object CliSocketServer {
 
       val requestJson = input.readUTF()
       val request = VectorIPC.gson.fromJson(requestJson, CliRequest::class.java)
+
+      if (request.command == "stop" && request.action == "emulated-soft-reboot") {
+        if (socket.peerCredentials.uid != 0 || !stopping.compareAndSet(false, true)) {
+          output.writeUTF(VectorIPC.gson.toJson(CliResponse(success = false)))
+          return
+        }
+        try {
+          val cleanup = runCatching { VectorDaemon.prepareSoftReboot() }
+              .onFailure { Log.e(TAG, "Soft reboot cleanup failed", it) }
+          output.writeUTF(VectorIPC.gson.toJson(CliResponse(success = cleanup.isSuccess)))
+          output.flush()
+        } finally {
+          // Exit even when the client timed out. The VM releases the daemon lock.
+          kotlin.system.exitProcess(0)
+        }
+      }
 
       // Intercept Log Streaming specifically before CliHandler
       if (request.command == "log" && request.action == "stream") {

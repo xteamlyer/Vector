@@ -148,6 +148,10 @@ object VectorDaemon {
       "sendToBridge MUST run on the main thread!"
     }
 
+    if (stoppingForReboot) {
+      reinjectionLease?.close()
+      return
+    }
     if (reinjectionLease != null) {
       val ownerState = FileSystem.ensureActiveReinjectionOwner(daemonInstanceId)
       if (!ownerState.isOwner) {
@@ -180,6 +184,7 @@ object VectorDaemon {
           val deathRecipient =
               object : IBinder.DeathRecipient {
                 override fun binderDied() {
+                  if (stoppingForReboot) return
                   if (!bridgeBinder.compareAndSet(bridgeService, null)) return
                   runCatching { bridgeService.unlinkToDeath(this, 0) }
 
@@ -309,7 +314,21 @@ object VectorDaemon {
         .onFailure { Log.w(TAG, "Failed to clear system caches via reflection", it) }
   }
 
+  @Volatile private var stoppingForReboot = false
+
+  fun prepareSoftReboot() {
+    stoppingForReboot = true
+    Log.i(TAG, "Stopping daemon for KernelSU emulated soft reboot")
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      withRootIdentity {
+        check(Os.geteuid() == 0)
+        Dex2OatServer.shutdownForReboot()
+      }
+    }
+  }
+
   fun restartSystemServer() {
+    if (stoppingForReboot) return
     Log.w(TAG, "Restarting system_server...")
     val restartTarget =
         if (Build.SUPPORTED_64_BIT_ABIS.isNotEmpty() && Build.SUPPORTED_32_BIT_ABIS.isNotEmpty()) {

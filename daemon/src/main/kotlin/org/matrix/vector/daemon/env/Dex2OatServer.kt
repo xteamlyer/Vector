@@ -52,7 +52,7 @@ object Dex2OatServer {
       d32: String?,
       r64: String?,
       d64: String?
-  )
+  ): Boolean
 
   private external fun enableDex2OatPropertyFallbackNative(): Boolean
 
@@ -100,7 +100,8 @@ object Dex2OatServer {
   }
 
   private fun onSelinuxEvent() {
-    synchronized(this) {
+    synchronized(stateLock) {
+      if (shuttingDown) return
       if (compatibility == DEX2OAT_CRASHED) {
         SelinuxObserver.stopWatching()
         return
@@ -208,9 +209,9 @@ object Dex2OatServer {
     }
   }
 
-  private fun clearDex2OatMountsLocked() {
+  private fun clearDex2OatMountsLocked(): Boolean {
     val paths = dex2oatCandidates()
-    doMountNative(
+    return doMountNative(
         false, paths.getOrNull(0), paths.getOrNull(1), paths.getOrNull(2), paths.getOrNull(3))
   }
 
@@ -292,8 +293,8 @@ object Dex2OatServer {
     return false
   }
 
-  private fun doMount(enabled: Boolean) {
-    doMountNative(enabled, dex2oatArray[0], dex2oatArray[1], dex2oatArray[2], dex2oatArray[3])
+  private fun doMount(enabled: Boolean): Boolean {
+    return doMountNative(enabled, dex2oatArray[0], dex2oatArray[1], dex2oatArray[2], dex2oatArray[3])
   }
 
   private fun ensureMountedLocked(): Boolean {
@@ -309,8 +310,19 @@ object Dex2OatServer {
     return true
   }
 
+  private var shuttingDown = false
+
+  fun shutdownForReboot() {
+    synchronized(stateLock) {
+      shuttingDown = true
+      stop()
+      check(clearDex2OatMountsLocked()) { "Wrapper cleanup failed" }
+    }
+  }
+
   fun start() {
     synchronized(stateLock) {
+      if (shuttingDown) return
       if (running.get()) {
         Log.d(TAG, "Dex2oat wrapper daemon already running, skip duplicate start")
         return
@@ -354,6 +366,7 @@ object Dex2OatServer {
     var shouldStart = false
     var shouldRestart = false
     synchronized(stateLock) {
+      if (shuttingDown) return
       when {
         compatibility == DEX2OAT_CRASHED -> shouldRestart = true
         running.get() && compatibility == DEX2OAT_OK -> ensureMountedLocked()
@@ -420,10 +433,10 @@ object Dex2OatServer {
           synchronized(stateLock) {
             running.set(false)
             cleanupSocketStateLocked()
-          }
-          if (compatibility == DEX2OAT_OK) {
-            doMount(false)
-            compatibility = DEX2OAT_CRASHED
+            if (!shuttingDown && compatibility == DEX2OAT_OK) {
+              doMount(false)
+              compatibility = DEX2OAT_CRASHED
+            }
           }
         }
         .onSuccess {
