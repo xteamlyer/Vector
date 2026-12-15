@@ -91,7 +91,8 @@ subprojects {
             buildFeatures { buildConfig = true }
             externalNativeBuild {
                 cmake {
-                    version = "3.29.8+"
+                    // Pin the last known compatible CMake series; 4.5 auto-synthesizes host std modules.
+                    version = "3.31.6"
                     buildStagingDirectory = layout.buildDirectory.get().asFile
                 }
             }

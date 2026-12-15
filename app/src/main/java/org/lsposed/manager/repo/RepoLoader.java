@@ -27,6 +27,9 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
 
 import org.lsposed.manager.App;
 import org.lsposed.manager.R;
@@ -36,18 +39,22 @@ import org.lsposed.manager.repo.model.Release;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import okhttp3.Call;
+import okhttp3.CacheControl;
+import okhttp3.OkHttpClient;
 import okhttp3.Callback;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -55,8 +62,8 @@ import okhttp3.ResponseBody;
 
 public class RepoLoader {
     private static RepoLoader instance = null;
-    private Map<String, OnlineModule> onlineModules = new HashMap<>();
-    private Map<String, ModuleVersion> latestVersion = new ConcurrentHashMap<>();
+    private volatile Map<String, OnlineModule> onlineModules = new ConcurrentHashMap<>();
+    private volatile Map<String, ModuleVersion> latestVersion = new ConcurrentHashMap<>();
 
     public static class ModuleVersion {
         public String versionName;
@@ -75,18 +82,22 @@ public class RepoLoader {
 
     private final Path repoFile = Paths.get(App.getInstance().getFilesDir().getAbsolutePath(), "repo.json");
     private final Set<RepoListener> listeners = ConcurrentHashMap.newKeySet();
-    private boolean repoLoaded = false;
-    // The full module list is only served by the backup host; modules.lsposed.org
-    // returns 403 for modules.json, and the blogcdn/cloudflare mirrors are dead.
-    private static final String[] listRepoUrls = new String[]{
-            "https://backup.modules.lsposed.org/"
-    };
-    // Per-module detail JSON is served by both the backup host and the public
-    // site, so the latter acts as a real fallback for module/<package>.json.
-    private static final String[] detailRepoUrls = new String[]{
-            "https://backup.modules.lsposed.org/",
-            "https://modules.lsposed.org/"
-    };
+    private volatile boolean repoLoaded = false;
+    private static final String MIRROR = "https://backup.modules.lsposed.org/";
+    private static final String SITE = "https://modules.lsposed.org/";
+    private static final int MAX_PAGES = 200;
+    private static final String[] detailRepoUrls = {SITE, MIRROR};
+    private final OkHttpClient repoClient = App.getOkHttpClient().newBuilder()
+            .addNetworkInterceptor(chain -> {
+                Response response = chain.proceed(chain.request());
+                if (!response.isSuccessful() && response.code() != 304) {
+                    return response.newBuilder().header("Cache-Control", "no-store").build();
+                }
+                if (response.cacheControl().mustRevalidate()) {
+                    return response.newBuilder().header("Cache-Control", "max-age=0").build();
+                }
+                return response;
+            }).build();
     // Each module is mirrored as a GitHub repo under this org; used as a
     // last-resort README source when the JSON API omits it or is unreachable.
     private static final String moduleGithubReadmeUrl = "https://api.github.com/repos/Xposed-Modules-Repo/%s/readme";
@@ -105,52 +116,121 @@ public class RepoLoader {
         return instance;
     }
 
-    synchronized public void loadRemoteData() {
+    public void loadRemoteData() {
+        loadRemoteData(true);
+    }
+
+    private synchronized void loadRemoteData(boolean everyPage) {
         repoLoaded = false;
         boolean loaded = false;
-        Throwable lastError = null;
         try {
-            for (String candidateRepoUrl : listRepoUrls) {
+            Map<String, OnlineModule> modules = new LinkedHashMap<>();
+            boolean hasMirror = false;
+            try {
+                for (OnlineModule module : parseRepoModules(requestString(MIRROR + "modules.json", everyPage))) {
+                    modules.put(module.getName(), module);
+                }
+                hasMirror = !modules.isEmpty();
+            } catch (Exception e) {
+                Log.w(App.TAG, "repo: mirror unavailable", e);
+            }
+
+            boolean complete = false;
+            try {
+                int pageCount = 1;
+                for (int number = 1; number <= pageCount; number++) {
+                    var root = JsonParser.parseString(requestString(SITE + "module-list/" + number + ".json", everyPage)).getAsJsonObject();
+                    int count = root.get("pageCount").getAsInt();
+                    if (count < number || count > MAX_PAGES) throw new IOException("Invalid module page count: " + count);
+                    pageCount = count;
+                    int corrected = 0;
+                    for (OnlineModule entry : parseEntries(root.getAsJsonArray("modules"))) {
+                        OnlineModule known = modules.get(entry.getName());
+                        if (known == null) {
+                            modules.put(entry.getName(), entry);
+                            corrected++;
+                        } else if (known.correctFrom(entry)) {
+                            corrected++;
+                        }
+                    }
+                    if (number == pageCount || (hasMirror && !everyPage && corrected == 0)) {
+                        complete = true;
+                        break;
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(App.TAG, "repo: site catalogue unavailable", e);
+            }
+
+            // Do not replace a complete cached catalogue with a partial site-only walk.
+            if ((!hasMirror && !complete) || modules.isEmpty()) {
+                throw new IOException("No complete module catalogue available");
+            }
+
+            // If the site failed mid-walk, retain newer entries from the previous
+            // merged snapshot rather than regress to the lagging mirror.
+            if (!complete && Files.exists(repoFile)) {
                 try {
-                    String bodyString = requestString(candidateRepoUrl + "modules.json");
-                    OnlineModule[] repoModules = parseRepoModules(bodyString);
-                    Files.write(repoFile, bodyString.getBytes(StandardCharsets.UTF_8));
-                    Log.i(App.TAG, "repo: fetched module list from " + candidateRepoUrl + " (" + repoModules.length + " entries, " + bodyString.length() + " bytes)");
-                    replaceRepoModules(repoModules);
-                    loaded = true;
-                    break;
-                } catch (Throwable t) {
-                    lastError = t;
-                    Log.e(App.TAG, "load remote data from " + candidateRepoUrl, t);
+                    for (OnlineModule cached : parseRepoModules(new String(Files.readAllBytes(repoFile), StandardCharsets.UTF_8))) {
+                        OnlineModule known = modules.get(cached.getName());
+                        if (known == null) modules.put(cached.getName(), cached);
+                        else known.correctFrom(cached);
+                    }
+                } catch (Exception e) {
+                    Log.w(App.TAG, "repo: previous catalogue unreadable", e);
                 }
             }
-            if (!loaded && lastError != null) {
-                for (RepoListener listener : listeners) {
-                    listener.onThrowable(lastError);
+
+            OnlineModule[] result = modules.values().toArray(new OnlineModule[0]);
+            // Persist the merged snapshot atomically; the old cache survives a failed write.
+            Path temporary = Files.createTempFile(repoFile.getParent(), "repo-", ".json");
+            try {
+                Files.write(temporary, new Gson().toJson(result).getBytes(StandardCharsets.UTF_8));
+                try {
+                    Files.move(temporary, repoFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException ignored) {
+                    Files.move(temporary, repoFile, StandardCopyOption.REPLACE_EXISTING);
                 }
+            } finally {
+                Files.deleteIfExists(temporary);
             }
+            replaceRepoModules(result);
+            loaded = true;
+            Log.i(App.TAG, "repo: loaded " + result.length + " modules from the merged catalogue");
+        } catch (Exception e) {
+            Log.w(App.TAG, "repo: keeping the last catalogue", e);
+            for (RepoListener listener : listeners) listener.onThrowable(e);
         } finally {
             if (!loaded) {
-                Log.w(App.TAG, "repo: module list load failed on all mirrors, keeping cached data (" + onlineModules.size() + " modules)");
                 repoLoaded = true;
-                for (RepoListener listener : listeners) {
-                    listener.onRepoLoaded();
-                }
+                for (RepoListener listener : listeners) listener.onRepoLoaded();
             }
         }
     }
 
     private OnlineModule[] parseRepoModules(String bodyString) throws IOException {
+        return parseEntries(JsonParser.parseString(bodyString).getAsJsonArray()).toArray(new OnlineModule[0]);
+    }
+
+    private List<OnlineModule> parseEntries(JsonArray array) throws IOException {
+        if (array == null) throw new IOException("Missing module array");
+        List<OnlineModule> modules = new ArrayList<>();
         Gson gson = new Gson();
-        OnlineModule[] repoModules = gson.fromJson(bodyString, OnlineModule[].class);
-        if (repoModules == null) {
-            throw new IOException("Invalid repo response");
+        for (JsonElement entry : array) {
+            try {
+                OnlineModule module = gson.fromJson(entry, OnlineModule.class);
+                if (module != null && module.getName() != null && !module.getName().isEmpty()) {
+                    modules.add(module);
+                }
+            } catch (RuntimeException e) {
+                Log.w(App.TAG, "repo: skipped an unreadable module entry", e);
+            }
         }
-        return repoModules;
+        return modules;
     }
 
     private void replaceRepoModules(OnlineModule[] repoModules) {
-        Map<String, OnlineModule> modules = new HashMap<>();
+        Map<String, OnlineModule> modules = new ConcurrentHashMap<>();
         Arrays.stream(repoModules).forEach(onlineModule -> modules.put(onlineModule.getName(), onlineModule));
         var channel = App.getPreferences().getString("update_channel", channels[0]);
         onlineModules = modules;
@@ -158,8 +238,10 @@ public class RepoLoader {
         updateLatestVersion(repoModules, channel);
     }
 
-    private String requestString(String url) throws IOException {
-        try (var response = App.getOkHttpClient().newCall(new Request.Builder().url(url).build()).execute()) {
+    private String requestString(String url, boolean force) throws IOException {
+        Request.Builder request = new Request.Builder().url(url);
+        if (force) request.cacheControl(CacheControl.FORCE_NETWORK);
+        try (var response = repoClient.newCall(request.build()).execute()) {
             if (!response.isSuccessful()) {
                 throw new IOException("Unexpected response " + response.code() + " from " + response.request().url());
             }
@@ -180,7 +262,7 @@ public class RepoLoader {
         Log.i(App.TAG, "repo: loadLocalData(updateRemoteRepo=" + updateRemoteRepo + "), cacheExists=" + Files.exists(repoFile));
         try {
             if (Files.notExists(repoFile)) {
-                loadRemoteData();
+                loadRemoteData(false);
                 updateRemoteRepo = false;
             }
             byte[] encoded = Files.readAllBytes(repoFile);
@@ -198,7 +280,7 @@ public class RepoLoader {
             for (RepoListener listener : listeners) {
                 listener.onRepoLoaded();
             }
-            if (updateRemoteRepo) loadRemoteData();
+            if (updateRemoteRepo) loadRemoteData(false);
         }
     }
 
@@ -255,12 +337,12 @@ public class RepoLoader {
             if (module != null) {
                 releases = module.getReleases();
                 if (!module.releasesLoaded) {
-                    if (channel.equals(channels[1]) && !(module.getBetaReleases() != null && module.getBetaReleases().isEmpty())) {
+                    if (channel.equals(channels[1]) && module.getBetaReleases() != null && !module.getBetaReleases().isEmpty()) {
                         releases = module.getBetaReleases();
                     } else if (channel.equals(channels[2]))
-                        if (!(module.getSnapshotReleases() != null && module.getSnapshotReleases().isEmpty()))
+                        if (module.getSnapshotReleases() != null && !module.getSnapshotReleases().isEmpty())
                             releases = module.getSnapshotReleases();
-                        else if (!(module.getBetaReleases() != null && module.getBetaReleases().isEmpty()))
+                        else if (module.getBetaReleases() != null && !module.getBetaReleases().isEmpty())
                             releases = module.getBetaReleases();
                 }
             }
@@ -301,7 +383,7 @@ public class RepoLoader {
         }
         String candidateRepoUrl = detailRepoUrls[attempt];
         Log.i(App.TAG, "repo: loadRemoteReleases " + packageName + " attempt " + attempt + " -> " + candidateRepoUrl);
-        App.getOkHttpClient().newCall(new Request.Builder().url(String.format(candidateRepoUrl + "module/%s.json", packageName)).build()).enqueue(new Callback() {
+        repoClient.newCall(new Request.Builder().url(String.format(candidateRepoUrl + "module/%s.json", packageName)).build()).enqueue(new Callback() {
             @Override
             public void onFailure(@NonNull Call call, @NonNull IOException e) {
                 Log.w(App.TAG, "repo: detail fetch failed for " + packageName + " from " + call.request().url() + ": " + e.getMessage());
@@ -328,11 +410,10 @@ public class RepoLoader {
                     }
                     Gson gson = new Gson();
                     module = gson.fromJson(bodyString, OnlineModule.class);
-                    if (module == null) {
-                        throw new IOException("Invalid response from " + call.request().url());
+                    if (module == null || !packageName.equals(module.getName())
+                            || !publishDetail(packageName, module)) {
+                        throw new IOException("Invalid or stale detail from " + call.request().url());
                     }
-                    module.releasesLoaded = true;
-                    onlineModules.replace(packageName, module);
                 } catch (Throwable t) {
                     Log.e(App.TAG, "repo: detail parse failed for " + packageName, t);
                     loadRemoteReleases(packageName, attempt + 1);
@@ -352,6 +433,17 @@ public class RepoLoader {
                 }
             }
         });
+    }
+
+    private synchronized boolean publishDetail(String packageName, OnlineModule detail) {
+        OnlineModule current = onlineModules.get(packageName);
+        if (current == null || !current.acceptsDetail(detail)) return false;
+        detail.releasesLoaded = true;
+        onlineModules.put(packageName, detail);
+        // Resolve beta tags and refresh version badges after the detail arrives.
+        updateLatestVersion(onlineModules.values().toArray(new OnlineModule[0]),
+                App.getPreferences().getString("update_channel", channels[0]));
+        return true;
     }
 
     private boolean hasReadme(@Nullable OnlineModule module) {
@@ -412,7 +504,8 @@ public class RepoLoader {
     private void publishReadmeFallback(String packageName, OnlineModule module, @Nullable String readmeHTML, boolean detailLoaded, @Nullable Throwable error) {
         if (readmeHTML != null) {
             module.setReadmeHTML(readmeHTML);
-            onlineModules.replace(packageName, module);
+            // A newer catalogue/detail may have arrived during the README request.
+            if (onlineModules.get(packageName) != module) return;
         }
         if (detailLoaded || readmeHTML != null) {
             // The releases are already valid, or we recovered a README: publish

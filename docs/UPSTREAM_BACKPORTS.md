@@ -23,6 +23,14 @@ Adaptation: <why a direct cherry-pick was not used>
 
 ## Current backport map
 
+### 2026-12-13 update
+
+- Build compatibility: pin CMake 3.31.6 (LSPlant's declared minimum in its Gradle build) and explicitly install/select it in CI. CMake 4.5 ignores `CMAKE_CXX_MODULE_STD=OFF` and synthesizes host GCC std modules even for header-based sources, causing Android NDK scanning failures. Keep fmt's unused module target disabled, retain named project modules and preserve NDK 29, AGP and Gradle.
+
+- `6f6b976e3315c158d501f743c3c609e80cae7ec8`: adapt the mirror snapshot plus official paginated catalogue, channel-specific freshness checks, stale APK invalidation, site-first detail fallback and resilient catalogue caching to the legacy Java Manager. Page-only entries remain visible and fetch details on demand. Retain the existing UI, disk snapshot and README fallback; Compose StoreRepository, automatic installed-record hydration and shared UI library are excluded.
+
+- `7afa2b83a37c53403fb06b95045e5875344dd52c`: advance LSPlant from `7a768e31` to `2d22a122` (SetStatus initialization race and Android 13+ memory-shared method flags) and libxposed-service from `33189408` to `0cfe0a4c` (102.0.1 Direct Boot provider). Retain the existing SR daemon, Manager, IPC and build toolchain. Compose, SDK and unrelated dependency updates are excluded.
+
 ### 2026-11-06 update
 
 - `569048119f0c1071b3d5069b645cfd4526b7ee8e`: retained the daemon lock and channel through a VM shutdown hook, preserving SR private-file preparation and the separate reinjection lease.

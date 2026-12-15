@@ -25,6 +25,9 @@ import androidx.annotation.Nullable;
 import com.google.gson.annotations.Expose;
 import com.google.gson.annotations.SerializedName;
 
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.Objects;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -68,10 +71,10 @@ public class OnlineModule {
     private List<Release> releases = new ArrayList<>();
     @SerializedName("betaReleases")
     @Expose
-    private final List<Release> betaReleases = new ArrayList<>();
+    private List<Release> betaReleases = new ArrayList<>();
     @SerializedName("snapshotReleases")
     @Expose
-    private final List<Release> snapshotReleases = new ArrayList<>();
+    private List<Release> snapshotReleases = new ArrayList<>();
     @SerializedName("readme")
     @Expose
     private String readme;
@@ -115,7 +118,7 @@ public class OnlineModule {
 
     @Nullable
     public String getDescription() {
-        return description;
+        return description == null || description.isEmpty() ? name : description;
     }
 
     public void setDescription(String description) {
@@ -209,7 +212,7 @@ public class OnlineModule {
     }
 
     public Boolean isHide() {
-        return hide;
+        return Boolean.TRUE.equals(hide);
     }
 
     public void setHide(Boolean hide) {
@@ -284,6 +287,80 @@ public class OnlineModule {
     @Nullable
     public List<Release> getBetaReleases() {
         return betaReleases;
+    }
+
+    public boolean hasCatalogueRelease() {
+        return (latestRelease != null && !latestRelease.isEmpty())
+                || (latestBetaRelease != null && !latestBetaRelease.isEmpty())
+                || (latestSnapshotRelease != null && !latestSnapshotRelease.isEmpty())
+                || (latestBetaReleaseTime != null && !latestBetaReleaseTime.isEmpty())
+                || (releases != null && !releases.isEmpty());
+    }
+
+    public boolean needsReleaseDetails() {
+        return !releasesLoaded && (releases == null || releases.isEmpty());
+    }
+
+    public static Instant releaseInstant(@Nullable String time) {
+        if (time != null) {
+            try {
+                return Instant.parse(time);
+            } catch (DateTimeParseException ignored) {
+                // Invalid or missing timestamps sort last.
+            }
+        }
+        return Instant.MIN;
+    }
+
+    private static boolean newer(String incomingTag, String incomingTime,
+                                 String currentTag, String currentTime) {
+        if (incomingTag == null && incomingTime == null) return false;
+        int order = releaseInstant(incomingTime).compareTo(releaseInstant(currentTime));
+        return order > 0 || (order == 0 && incomingTag != null
+                && !Objects.equals(incomingTag, currentTag));
+    }
+
+    // Keep the mirror's metadata, but never offer its APK under a newer tag.
+    // A page can advance one channel while trailing on another.
+    public boolean correctFrom(OnlineModule incoming) {
+        boolean stable = newer(incoming.latestRelease, incoming.latestReleaseTime,
+                latestRelease, latestReleaseTime);
+        boolean beta = newer(incoming.latestBetaRelease, incoming.latestBetaReleaseTime,
+                latestBetaRelease, latestBetaReleaseTime);
+        boolean snapshot = newer(incoming.latestSnapshotRelease, incoming.latestSnapshotReleaseTime,
+                latestSnapshotRelease, latestSnapshotReleaseTime);
+        if (!stable && !beta && !snapshot) return false;
+        if (incoming.description != null) description = incoming.description;
+        if (incoming.stargazerCount != null) stargazerCount = incoming.stargazerCount;
+        if (incoming.updatedAt != null) updatedAt = incoming.updatedAt;
+        if (stable) {
+            latestRelease = incoming.latestRelease;
+            latestReleaseTime = incoming.latestReleaseTime;
+        }
+        if (beta) {
+            latestBetaRelease = incoming.latestBetaRelease;
+            latestBetaReleaseTime = incoming.latestBetaReleaseTime;
+        }
+        if (snapshot) {
+            latestSnapshotRelease = incoming.latestSnapshotRelease;
+            latestSnapshotReleaseTime = incoming.latestSnapshotReleaseTime;
+        }
+        releases = new ArrayList<>();
+        betaReleases = new ArrayList<>();
+        snapshotReleases = new ArrayList<>();
+        releasesLoaded = false;
+        return true;
+    }
+
+    // A stale detail response must not overwrite a corrected catalogue entry.
+    public boolean acceptsDetail(OnlineModule detail) {
+        return Objects.equals(name, detail.name)
+                && !newer(latestRelease, latestReleaseTime,
+                          detail.latestRelease, detail.latestReleaseTime)
+                && !newer(latestBetaRelease, latestBetaReleaseTime,
+                          detail.latestBetaRelease, detail.latestBetaReleaseTime)
+                && !newer(latestSnapshotRelease, latestSnapshotReleaseTime,
+                          detail.latestSnapshotRelease, detail.latestSnapshotReleaseTime);
     }
 
     @Nullable

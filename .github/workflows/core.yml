@@ -79,9 +79,15 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Remove Android's cmake
+      - name: Install pinned CMake
         shell: bash
-        run: rm -rf $ANDROID_HOME/cmake
+        run: |
+          python3 -m venv "$RUNNER_TEMP/vector-cmake"
+          "$RUNNER_TEMP/vector-cmake/bin/python" -m pip install --disable-pip-version-check cmake==3.31.6
+          cmake_bin=$("$RUNNER_TEMP/vector-cmake/bin/python" -c 'import cmake; print(cmake.CMAKE_BIN_DIR)')
+          "$cmake_bin/cmake" --version
+          echo "$cmake_bin" >> "$GITHUB_PATH"
+          printf '\ncmake.dir=%s\n' "$(dirname "$cmake_bin")" >> local.properties
 
       - name: Build with Gradle
         run: |

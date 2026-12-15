@@ -253,7 +253,7 @@ public class RepoItemFragment extends BaseFragment implements RepoLoader.RepoLis
             // the UI does not flicker back to empty/truncated content.
             var currentHasDetail = module.releasesLoaded || hasReadme(module);
             var updatedHasDetail = updatedModule.releasesLoaded || hasReadme(updatedModule);
-            if (!currentHasDetail || updatedHasDetail) {
+            if (!currentHasDetail || updatedHasDetail || !updatedModule.acceptsDetail(module)) {
                 module = updatedModule;
             }
         }
@@ -267,7 +267,8 @@ public class RepoItemFragment extends BaseFragment implements RepoLoader.RepoLis
     private void loadRemoteModuleIfReadmeMissing() {
         var currentModule = refreshModuleFromRepo();
         if (currentModule == null || currentModule.getName() == null) return;
-        if (remoteModuleLoadRequested || currentModule.releasesLoaded || hasReadme(currentModule)) return;
+        if (remoteModuleLoadRequested || currentModule.releasesLoaded
+                || (hasReadme(currentModule) && !currentModule.needsReleaseDetails())) return;
 
         remoteModuleLoadRequested = true;
         RepoLoader.getInstance().loadRemoteReleases(currentModule.getName());
@@ -500,6 +501,7 @@ public class RepoItemFragment extends BaseFragment implements RepoLoader.RepoLis
 
         @SuppressLint("NotifyDataSetChanged")
         public void loadItems() {
+            refreshModuleFromRepo();
             var channels = resources.getStringArray(R.array.update_channel_values);
             var channel = App.getPreferences().getString("update_channel", channels[0]);
             // Prefer this fragment's module when its releases were already loaded
