@@ -44,7 +44,6 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -62,6 +61,9 @@ import okhttp3.ResponseBody;
 
 public class RepoLoader {
     private static RepoLoader instance = null;
+    // Catalogue loads serialize disk and network I/O without holding the state monitor.
+    private final Object catalogueLock = new Object();
+    private final Gson gson = new Gson();
     private volatile Map<String, OnlineModule> onlineModules = new ConcurrentHashMap<>();
     private volatile Map<String, ModuleVersion> latestVersion = new ConcurrentHashMap<>();
 
@@ -98,16 +100,14 @@ public class RepoLoader {
 
     public void setSource(String key) {
         Source next = new Source(key);
-        if (source.key.equals(next.key)) return;
-        source = next;
-        App.getExecutorService().execute(() -> {
-            synchronized (this) {
-                if (source != next) return;
-                onlineModules = new ConcurrentHashMap<>();
-                latestVersion = new ConcurrentHashMap<>();
-                loadLocalData(true);
-            }
-        });
+        synchronized (this) {
+            if (source.key.equals(next.key)) return;
+            source = next;
+            loadedSource = null;
+            onlineModules = new ConcurrentHashMap<>();
+            latestVersion = new ConcurrentHashMap<>();
+        }
+        App.getExecutorService().execute(() -> loadLocalData(next, true));
     }
     private final Set<RepoListener> listeners = ConcurrentHashMap.newKeySet();
     private volatile Source loadedSource;
@@ -130,6 +130,8 @@ public class RepoLoader {
     private static final String moduleGithubReadmeUrl = "https://api.github.com/repos/Xposed-Modules-Repo/%s/readme";
     private final Resources resources = App.getInstance().getResources();
     private final String[] channels = resources.getStringArray(R.array.update_channel_values);
+    // The preference listener delivers the new value before the preference is persisted.
+    private volatile String updateChannel = App.getPreferences().getString("update_channel", channels[0]);
 
     public boolean isRepoLoaded() {
         return loadedSource == source;
@@ -144,14 +146,14 @@ public class RepoLoader {
     }
 
     public void loadRemoteData() {
-        loadRemoteData(true);
+        Source selected = source;
+        synchronized (catalogueLock) {
+            if (source == selected) loadRemoteData(selected, true);
+        }
     }
 
-    private synchronized void loadRemoteData(boolean everyPage) {
-        Source selected = source;
+    private void loadRemoteData(Source selected, boolean everyPage) {
         Path repoFile = selected.file;
-        loadedSource = null;
-        boolean loaded = false;
         try {
             Map<String, OnlineModule> modules = new LinkedHashMap<>();
             boolean primaryLoaded = false;
@@ -183,32 +185,47 @@ public class RepoLoader {
             if (modules.isEmpty()) throw new IOException("No module catalogue available");
             if (source != selected) return;
             OnlineModule[] result = modules.values().toArray(new OnlineModule[0]);
-            // Persist the selected snapshot atomically; the old cache survives a failed write.
-            Path temporary = Files.createTempFile(repoFile.getParent(), "repo-", ".json");
-            try {
-                Files.write(temporary, new Gson().toJson(result).getBytes(StandardCharsets.UTF_8));
-                try {
-                    Files.move(temporary, repoFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-                } catch (AtomicMoveNotSupportedException ignored) {
-                    Files.move(temporary, repoFile, StandardCopyOption.REPLACE_EXISTING);
-                }
-            } finally {
-                Files.deleteIfExists(temporary);
-            }
-            if (source != selected) return;
+            saveCatalogue(result, selected);
             replaceRepoModules(result, selected);
-            loaded = true;
-            Log.i(App.TAG, "repo: loaded " + result.length + " modules from " + selected.key);
         } catch (Exception e) {
             if (source != selected) return;
             Log.w(App.TAG, "repo: keeping the last catalogue", e);
             for (RepoListener listener : listeners) listener.onThrowable(e);
+            finishFailedLoad(selected);
+        }
+    }
+
+    private void saveCatalogue(OnlineModule[] entries, Source selected) {
+        Path temporary = null;
+        try {
+            temporary = Files.createTempFile(selected.file.getParent(), "repo-", ".json");
+            Files.write(temporary, gson.toJson(entries).getBytes(StandardCharsets.UTF_8));
+            synchronized (this) {
+                // Also covers a rapid A -> B -> A switch where the files are the same.
+                if (source != selected) return;
+                try {
+                    Files.move(temporary, selected.file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException ignored) {
+                    Files.move(temporary, selected.file, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        } catch (IOException e) {
+            Log.w(App.TAG, "repo: could not save catalogue for " + selected.key, e);
         } finally {
-            if (!loaded && source == selected) {
-                loadedSource = selected;
-                for (RepoListener listener : listeners) listener.onRepoLoaded();
+            if (temporary != null) {
+                try {
+                    Files.deleteIfExists(temporary);
+                } catch (IOException e) {
+                    Log.w(App.TAG, "repo: could not remove temporary catalogue", e);
+                }
             }
         }
+    }
+
+    private synchronized void finishFailedLoad(Source selected) {
+        if (source != selected) return;
+        loadedSource = selected;
+        for (RepoListener listener : listeners) listener.onRepoLoaded();
     }
 
     private boolean readPages(Source selected, Map<String, OnlineModule> modules, boolean force) {
@@ -219,7 +236,10 @@ public class RepoLoader {
                 if (source != selected) return false;
                 var root = JsonParser.parseString(requestString(
                         SITE + "module-list/" + number + ".json", force)).getAsJsonObject();
-                int count = root.get("pageCount").getAsInt();
+                var countValue = root.get("pageCount");
+                if (countValue == null || !countValue.isJsonPrimitive() || !countValue.getAsJsonPrimitive().isNumber())
+                    throw new IOException("Missing or invalid page count");
+                int count = countValue.getAsBigDecimal().intValueExact();
                 if (count < number || count > MAX_PAGES || (number > 1 && count != pages))
                     throw new IOException("Invalid module page count: " + count);
                 pages = count;
@@ -255,13 +275,14 @@ public class RepoLoader {
     }
 
     private OnlineModule[] parseRepoModules(String bodyString) throws IOException {
-        return parseEntries(JsonParser.parseString(bodyString).getAsJsonArray()).toArray(new OnlineModule[0]);
+        var root = JsonParser.parseString(bodyString);
+        if (!root.isJsonArray()) throw new IOException("Expected a module catalogue array");
+        return parseEntries(root.getAsJsonArray()).toArray(new OnlineModule[0]);
     }
 
     private List<OnlineModule> parseEntries(JsonArray array) throws IOException {
         if (array == null) throw new IOException("Missing module array");
         List<OnlineModule> modules = new ArrayList<>();
-        Gson gson = new Gson();
         for (JsonElement entry : array) {
             try {
                 OnlineModule module = gson.fromJson(entry, OnlineModule.class);
@@ -275,13 +296,13 @@ public class RepoLoader {
         return modules;
     }
 
-    private void replaceRepoModules(OnlineModule[] repoModules, Source selected) {
+    private synchronized void replaceRepoModules(OnlineModule[] repoModules, Source selected) {
+        if (source != selected) return;
         Map<String, OnlineModule> modules = new ConcurrentHashMap<>();
-        Arrays.stream(repoModules).forEach(onlineModule -> modules.put(onlineModule.getName(), onlineModule));
-        var channel = App.getPreferences().getString("update_channel", channels[0]);
+        for (OnlineModule module : repoModules) modules.put(module.getName(), module);
         onlineModules = modules;
-        Log.i(App.TAG, "repo: onlineModules replaced, now " + modules.size() + " modules (channel=" + channel + ")");
-        updateLatestVersion(repoModules, channel, selected);
+        Log.i(App.TAG, "repo: loaded " + modules.size() + " modules from " + selected.key);
+        updateLatestVersion(modules.values(), selected);
     }
 
     private String requestString(String url, boolean force) throws IOException {
@@ -303,27 +324,31 @@ public class RepoLoader {
         }
     }
 
-    synchronized public void loadLocalData(boolean updateRemoteRepo) {
-        Source selected = source;
-        loadedSource = null;
-        if (Files.exists(selected.file)) {
-            try {
-                OnlineModule[] modules = parseRepoModules(new String(
-                        Files.readAllBytes(selected.file), StandardCharsets.UTF_8));
-                if (source != selected) return;
-                if (modules.length != 0) replaceRepoModules(modules, selected);
-            } catch (Exception e) {
-                Log.w(App.TAG, "repo: unreadable cache for " + selected.key, e);
-            }
-        }
-        if (source == selected && (updateRemoteRepo || !isRepoLoaded())) loadRemoteData(false);
+    public void loadLocalData(boolean updateRemoteRepo) {
+        loadLocalData(source, updateRemoteRepo);
     }
 
-    synchronized private void updateLatestVersion(OnlineModule[] onlineModules, String channel, Source selected) {
-        if (source != selected) return;
-        loadedSource = null;
+    private void loadLocalData(Source selected, boolean updateRemoteRepo) {
+        synchronized (catalogueLock) {
+            if (source != selected) return;
+            if (!isRepoLoaded() && Files.exists(selected.file)) {
+                try {
+                    OnlineModule[] modules = parseRepoModules(new String(
+                            Files.readAllBytes(selected.file), StandardCharsets.UTF_8));
+                    if (modules.length != 0) replaceRepoModules(modules, selected);
+                } catch (Exception e) {
+                    Log.w(App.TAG, "repo: unreadable cache for " + selected.key, e);
+                }
+            }
+            if (source == selected && (updateRemoteRepo || !isRepoLoaded())) loadRemoteData(selected, false);
+        }
+    }
+
+    // Called with the state monitor held.
+    private void updateLatestVersion(Collection<OnlineModule> modules, Source selected) {
+        String channel = updateChannel;
         Map<String, ModuleVersion> versions = new ConcurrentHashMap<>();
-        for (var module : onlineModules) {
+        for (var module : modules) {
             String release = module.getLatestRelease();
             if (channel.equals(channels[1]) && module.getLatestBetaRelease() != null && !module.getLatestBetaRelease().isEmpty()) {
                 release = module.getLatestBetaRelease();
@@ -355,10 +380,9 @@ public class RepoLoader {
         }
     }
 
-    public void updateLatestVersion(String channel) {
-        Source selected = source;
-        if (loadedSource == selected)
-            updateLatestVersion(onlineModules.values().toArray(new OnlineModule[0]), channel, selected);
+    public synchronized void updateLatestVersion(String channel) {
+        updateChannel = channel;
+        if (isRepoLoaded()) updateLatestVersion(onlineModules.values(), source);
     }
 
     @Nullable
@@ -368,7 +392,7 @@ public class RepoLoader {
 
     @Nullable
     public List<Release> getReleases(String packageName) {
-        var channel = App.getPreferences().getString("update_channel", channels[0]);
+        var channel = updateChannel;
         List<Release> releases = new ArrayList<>();
         if (isRepoLoaded()) {
             var module = onlineModules.get(packageName);
@@ -449,13 +473,12 @@ public class RepoLoader {
                     if (bodyString.trim().isEmpty()) {
                         throw new IOException("Empty response from " + call.request().url());
                     }
-                    Gson gson = new Gson();
                     module = gson.fromJson(bodyString, OnlineModule.class);
                     if (module == null || !packageName.equals(module.getName())
                             || !publishDetail(packageName, module, selected)) {
                         throw new IOException("Invalid or stale detail from " + call.request().url());
                     }
-                } catch (Throwable t) {
+                } catch (Exception t) {
                     Log.e(App.TAG, "repo: detail parse failed for " + packageName, t);
                     loadRemoteReleases(packageName, attempt + 1, selected);
                     return;
@@ -478,14 +501,13 @@ public class RepoLoader {
     }
 
     private synchronized boolean publishDetail(String packageName, OnlineModule detail, Source selected) {
-        if (source != selected) return false;
+        if (source != selected || loadedSource != selected) return false;
         OnlineModule current = onlineModules.get(packageName);
         if (current == null || !current.acceptsDetail(detail)) return false;
         detail.releasesLoaded = true;
         onlineModules.put(packageName, detail);
         // Resolve beta tags and refresh version badges after the detail arrives.
-        updateLatestVersion(onlineModules.values().toArray(new OnlineModule[0]),
-                App.getPreferences().getString("update_channel", channels[0]), selected);
+        updateLatestVersion(onlineModules.values(), selected);
         return true;
     }
 
