@@ -116,6 +116,15 @@
 
     <PreferenceCategory android:title="@string/settings_group_repo">
         <rikka.preference.SimpleMenuPreference
+            android:defaultValue="auto"
+            android:entries="@array/repo_source_texts"
+            android:entryValues="@array/repo_source_values"
+            android:icon="@drawable/ic_outline_dns_24"
+            android:key="repo_source"
+            android:summary="%s"
+            android:title="@string/settings_repo_source" />
+
+        <rikka.preference.SimpleMenuPreference
             android:defaultValue="CHANNEL_STABLE"
             android:entries="@array/update_channel_texts"
             android:entryValues="@array/update_channel_values"

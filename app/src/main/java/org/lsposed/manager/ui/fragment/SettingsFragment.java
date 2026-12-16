@@ -347,6 +347,13 @@ public class SettingsFragment extends BaseFragment {
                     translation_contributors.setSummary(translators);
                 }
             }
+            SimpleMenuPreference repoSource = findPreference("repo_source");
+            if (repoSource != null) {
+                repoSource.setOnPreferenceChangeListener((preference, newValue) -> {
+                    RepoLoader.getInstance().setSource(String.valueOf(newValue));
+                    return true;
+                });
+            }
             SimpleMenuPreference channel = findPreference("update_channel");
             if (channel != null) {
                 channel.setOnPreferenceChangeListener((preference, newValue) -> {
