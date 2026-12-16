@@ -10,9 +10,7 @@ private const val TAG = "VectorStaticScope"
 /**
  * Reads a libxposed module's fixed scope declaration without coupling the policy to FileSystem.
  *
- * Semantics are adapted from JingMatrix/Vector commits 04093fd and abae837. Vector-SR keeps this
- * parser separate because its FileSystem also owns soft-restart/reinjection state that should not
- * be rewritten for scope policy.
+ * Semantics are adapted from JingMatrix/Vector commits 04093fd and abae837.
  *
  * @return null when staticScope is not enabled or its fixed list is unusably empty; otherwise the
  * claimed package set.

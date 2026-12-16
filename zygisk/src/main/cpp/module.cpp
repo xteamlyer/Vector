@@ -480,8 +480,7 @@ void VectorModule::postServerSpecialize(const zygisk::ServerSpecializeArgs *args
 
     ipc_bridge.HookBridge(env_);
 
-    // system_server intentionally keeps the full LSPlant ART maintenance hooks. This preserves the
-    // existing Vector-SR soft-restart and late-reinjection recovery path.
+    // Keep full LSPlant ART maintenance hooks in system_server.
     (void)ConfigureArtInlineHookInvalidation(false);
     auto art_hook_init_info = MakeArtHookInitInfo();
     this->InitArtHooker(env_, art_hook_init_info);

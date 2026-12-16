@@ -253,27 +253,21 @@ object Dex2OatServer {
     return true
   }
 
-  private fun resetDex2OatStateLocked(clearMounts: Boolean = false): Boolean {
-    if (clearMounts) {
-      clearDex2OatMountsLocked()
-    }
-
+  private fun resetDex2OatStateLocked(): Boolean {
     closeDex2OatStateLocked()
     reopenDex2OatStateLocked()
     if (validateOriginalDex2OatFdLocked()) return true
 
     closeDex2OatStateLocked()
 
-    if (!clearMounts) {
-      Log.w(TAG, "Detected stale dex2oat wrapper mount; clearing mounts and retrying")
-      clearDex2OatMountsLocked()
-      reopenDex2OatStateLocked()
-      if (validateOriginalDex2OatFdLocked()) return true
-      closeDex2OatStateLocked()
-    }
+    Log.w(TAG, "Detected stale dex2oat wrapper mount; clearing mounts and retrying")
+    clearDex2OatMountsLocked()
+    reopenDex2OatStateLocked()
+    if (validateOriginalDex2OatFdLocked()) return true
+    closeDex2OatStateLocked()
 
     compatibility = DEX2OAT_MOUNT_FAILED
-    enableDex2OatPropertyFallback("wrapper mount failed after soft restart recovery")
+    enableDex2OatPropertyFallback("wrapper still present at startup")
     return false
   }
 
@@ -315,7 +309,11 @@ object Dex2OatServer {
   fun shutdownForReboot() {
     synchronized(stateLock) {
       shuttingDown = true
-      stop()
+      running.set(false)
+      serverJob?.cancel()
+      serverJob = null
+      cleanupSocketStateLocked()
+      SelinuxObserver.stopWatching()
       check(clearDex2OatMountsLocked()) { "Wrapper cleanup failed" }
     }
   }
@@ -344,39 +342,6 @@ object Dex2OatServer {
     }
   }
 
-  fun stop(disableMount: Boolean = false) {
-    synchronized(stateLock) {
-      running.set(false)
-      serverJob?.cancel()
-      serverJob = null
-      cleanupSocketStateLocked()
-      SelinuxObserver.stopWatching()
-      if (disableMount && compatibility == DEX2OAT_OK) {
-        doMount(false)
-      }
-    }
-  }
-
-  fun restart() {
-    stop()
-    start()
-  }
-
-  fun refreshMount() {
-    var shouldStart = false
-    var shouldRestart = false
-    synchronized(stateLock) {
-      if (shuttingDown) return
-      when {
-        compatibility == DEX2OAT_CRASHED -> shouldRestart = true
-        running.get() && compatibility == DEX2OAT_OK -> ensureMountedLocked()
-        !running.get() && compatibility != DEX2OAT_MOUNT_FAILED -> shouldStart = true
-      }
-    }
-    if (shouldRestart) restart()
-    if (shouldStart) start()
-  }
-
   private fun runSocketLoop() {
     Log.i(TAG, "Dex2oat wrapper daemon start")
     val sockPath = getSockPath()
@@ -400,7 +365,7 @@ object Dex2OatServer {
     runCatching {
           // LocalServerSocket only implements Closeable from API 28. Keep the explicit lifetime so
           // API 27 never resolves Closeable.use on this type, while retaining SR's serverSocket
-          // field so stop()/soft-restart recovery can interrupt a blocking accept.
+          // field so shutdownForReboot() can interrupt a blocking accept.
           val server = LocalServerSocket(sockPath)
           serverSocket = server
           setSockCreateContext(null)

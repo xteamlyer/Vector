@@ -73,17 +73,8 @@ object SystemServerService : ILSPSystemServerService.Stub(), IBinder.DeathRecipi
   }
 
   @Synchronized
-  fun prepareForSystemServerRestart(
-      serviceName: String? = proxyServiceName,
-      ownerInstanceId: String? = null,
-      round: Long? = null,
-  ) {
-    val name = serviceName ?: return
-    Log.i(
-        TAG,
-        "Preparing proxy service `$name` for system_server restart" +
-            ownerInstanceId?.let { " owner=$it" }.orEmpty() +
-            round?.let { " round=$it" }.orEmpty())
+  fun prepareForSystemServerRestart(name: String) {
+    Log.i(TAG, "Preparing proxy service `$name` for system_server restart")
     binderDied()
     systemServerRequested = false
     registerProxyService(name)

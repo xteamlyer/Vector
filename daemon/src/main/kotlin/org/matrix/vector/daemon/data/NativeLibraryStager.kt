@@ -19,9 +19,7 @@ import org.matrix.vector.daemon.BuildConfig
  * Stages native libraries only for modules that will run inside system_server.
  *
  * Adapted from JingMatrix/Vector commit 5ff67a87cb70414d8c52b59f97f56a9de257ee49.
- * Vector-SR keeps this responsibility separate from FileSystem because FileSystem also owns the
- * SR reinjection lease and soft-restart state. The staging lifecycle is intentionally orthogonal to
- * reinjection: it is keyed by module APK identity and framework version, not daemon/restart rounds.
+ * Staged libraries are keyed by module APK identity and framework version.
  */
 object NativeLibraryStager {
   private const val TAG = "VectorNativeStager"

@@ -176,7 +176,7 @@ object ApplicationService : ILSPApplicationService.Stub() {
   private fun getAllModules(info: ProcessInfo = ensureRegistered()): List<Module> {
     if (info.key.uid == Process.SYSTEM_UID && info.processName == "system") {
       // Only system_server needs native-library staging: ordinary app domains can execute mapped
-      // libraries directly from /data/app. Keep the staging lifecycle separate from SR reinjection.
+      // libraries directly from /data/app. Keep staging independent of the Binder connection.
       return NativeLibraryStager.prepareForSystemServer(ConfigCache.getModulesForSystemServer())
     }
     if (ManagerService.isRunningManager(info.key.pid, info.key.uid)) {

@@ -38,8 +38,6 @@ object VectorDaemon {
   private val exceptionHandler = CoroutineExceptionHandler { context, throwable ->
     Log.e(TAG, "Caught fatal coroutine exception in background task!", throwable)
   }
-  private val daemonInstanceId = FileSystem.createDaemonInstanceId()
-
   // Dispatchers.IO: Uses the shared background thread pool.
   // SupervisorJob(): Ensures one failing task doesn't kill the whole daemon.
   val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + exceptionHandler)
@@ -58,12 +56,6 @@ object VectorDaemon {
   fun main(args: Array<String>) {
     if (!FileSystem.tryLock()) kotlin.system.exitProcess(0)
 
-    val ownerState = FileSystem.ensureActiveReinjectionOwner(daemonInstanceId)
-    if (!ownerState.isOwner) {
-      terminateStaleDaemon(
-          "Daemon instance `$daemonInstanceId` is not the active reinjection owner. Active owner=`${ownerState.owner?.toLogString() ?: "unknown"}`.")
-    }
-
     var systemServerMaxRetry = 1
     for (arg in args) {
       if (arg.startsWith("--system-server-max-retry=")) {
@@ -78,7 +70,7 @@ object VectorDaemon {
 
     Log.i(
         TAG,
-        "Vector daemon started: instance=$daemonInstanceId, owner=${ownerState.owner?.toLogString()}, lateInject=$isLateInject, proxy=$proxyServiceName")
+        "Vector daemon started: lateInject=$isLateInject, proxy=$proxyServiceName")
     Log.i(TAG, "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
 
     Thread.setDefaultUncaughtExceptionHandler { _, e ->
@@ -142,36 +134,19 @@ object VectorDaemon {
       binder: IBinder,
       isRestart: Boolean,
       restartRetry: Int,
-      reinjectionLease: FileSystem.ReinjectionLease? = null,
   ) {
     check(Looper.myLooper() == Looper.getMainLooper()) {
       "sendToBridge MUST run on the main thread!"
     }
 
-    if (stoppingForReboot) {
-      reinjectionLease?.close()
-      return
-    }
-    if (reinjectionLease != null) {
-      val ownerState = FileSystem.ensureActiveReinjectionOwner(daemonInstanceId)
-      if (!ownerState.isOwner) {
-        reinjectionLease.close()
-        terminateStaleDaemon(
-            "Daemon `$daemonInstanceId` lost reinjection ownership before restart injection. Active owner=`${ownerState.owner?.toLogString() ?: "unknown"}`.")
-      }
-    }
+    if (stoppingForReboot) return
 
     Os.seteuid(0)
 
     try {
       runCatching {
           var bridgeService: IBinder?
-          if (isRestart) {
-            Log.w(
-                TAG,
-                "system_server restarted for daemon `$daemonInstanceId`" +
-                    reinjectionLease?.let { ", round=${it.round}" }.orEmpty())
-          }
+          if (isRestart) Log.i(TAG, "Reconnecting to system_server")
 
           while (true) {
             bridgeService = ServiceManager.getService(bridgeServiceName)
@@ -188,58 +163,16 @@ object VectorDaemon {
                   if (!bridgeBinder.compareAndSet(bridgeService, null)) return
                   runCatching { bridgeService.unlinkToDeath(this, 0) }
 
-                  val leaseResult = FileSystem.tryAcquireReinjectionLease(daemonInstanceId)
-                  when (leaseResult.status) {
-                    FileSystem.ReinjectionLeaseStatus.BUSY -> {
-                      Log.i(
-                          TAG,
-                          "Daemon `$daemonInstanceId` saw system_server death but reinjection is already in progress by `${leaseResult.owner?.toLogString() ?: "another daemon"}`. Ignoring duplicate callback.")
-                      if (leaseResult.owner?.instanceId != daemonInstanceId) {
-                        terminateStaleDaemon(
-                            "Daemon `$daemonInstanceId` lost restart race to `${leaseResult.owner?.toLogString() ?: "another daemon"}`.")
-                      }
-                    }
-                    FileSystem.ReinjectionLeaseStatus.NOT_OWNER -> {
-                      terminateStaleDaemon(
-                          "Stale daemon `$daemonInstanceId` ignored system_server death. Active owner=`${leaseResult.owner?.toLogString() ?: "unknown"}`.")
-                    }
-                    FileSystem.ReinjectionLeaseStatus.ACQUIRED -> {
-                      val lease = leaseResult.lease ?: return
-                      Log.w(
-                          TAG,
-                          "System Server died! Owner `${leaseResult.owner?.toLogString() ?: daemonInstanceId}` handling reinjection round=${lease.round}.")
-                      try {
-                        withRootIdentity {
-                          // The dead system_server's heartbeat DeathRecipient removes only that
-                          // process's hot-reload targets. App processes may survive a KernelSU soft
-                          // restart, so their valid API102 targets must remain registered.
-                          clearSystemCaches()
-                          // KernelSU soft reboot keeps this daemon alive while Android services
-                          // stop/start; keep the wrapper socket and only refresh the bind mounts.
-                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            Dex2OatServer.refreshMount()
-                          }
-                          // The replacement system_server specializes as a cold start.
-                          isLateInject = false
-                          SystemServerService.prepareForSystemServerRestart(
-                              proxyServiceName, daemonInstanceId, lease.round)
-                          ManagerService.guard = null // Remove dead guard
-                        }
-                        val posted =
-                            Handler(Looper.getMainLooper()).post {
-                              sendToBridge(binder, true, restartRetry - 1, lease)
-                            }
-                        if (!posted) {
-                          Log.e(
-                              TAG,
-                              "Failed to post reinjection round=${lease.round} to the main thread.")
-                          lease.close()
-                        }
-                      } catch (t: Throwable) {
-                        lease.close()
-                        throw t
-                      }
-                    }
+                  // An unexpected system_server death still needs the normal Binder reconnect.
+                  // KernelSU shuts down the entire daemon before an emulated reboot.
+                  withRootIdentity {
+                    clearSystemCaches()
+                    isLateInject = false
+                    SystemServerService.prepareForSystemServerRestart(proxyServiceName)
+                    ManagerService.guard = null
+                  }
+                  Handler(Looper.getMainLooper()).post {
+                    sendToBridge(binder, true, restartRetry - 1)
                   }
                 }
               }
@@ -280,7 +213,6 @@ object VectorDaemon {
         .onFailure { Log.e(TAG, "Error during injecting DaemonService", it) }
     } finally {
       Os.seteuid(1000)
-      reinjectionLease?.close()
     }
   }
 
@@ -337,11 +269,6 @@ object VectorDaemon {
           "zygote"
         }
     SystemProperties.set("ctl.restart", restartTarget)
-  }
-
-  private fun terminateStaleDaemon(reason: String): Nothing {
-    Log.w(TAG, "$reason Terminating stale daemon instance.")
-    kotlin.system.exitProcess(0)
   }
 
   private inline fun <T> withRootIdentity(block: () -> T): T {

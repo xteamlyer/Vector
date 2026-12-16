@@ -17,7 +17,7 @@
 
 Vector-SR is a fork of [Vector](https://github.com/JingMatrix/Vector), a Zygisk module providing an ART hooking framework that maintains API consistency with the original Xposed. It is engineered on top of [LSPlant](https://github.com/JingMatrix/LSPlant) to deliver a stable, native-level instrumentation environment.
 
-This fork is maintained at [byemaxx/Vector-SR](https://github.com/byemaxx/Vector-SR). Its primary focus is improving soft-restart recovery under KernelSU jailbreak mode, including system_server reinjection reliability, stale daemon handling, and dex2oat wrapper robustness after repeated soft restarts.
+This fork is maintained at [byemaxx/Vector-SR](https://github.com/byemaxx/Vector-SR). Before an emulated soft reboot, KernelSU runs `emulated-soft-reboot.sh` to stop the daemon and detach its dex2oat wrappers. The normal service stage starts a fresh daemon. Unexpected system_server crashes still use the standard Binder reconnect path.
 
 The framework allows modules to modify system and application behavior in-memory. Because no APK files are modified, changes are non-destructive, easily reversible via reboot, and compatible across various ROMs and Android versions.
 
