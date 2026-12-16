@@ -207,6 +207,10 @@
     <string name="settings_unsupported_pin_shortcut_summary">The current default launcher does not support pin shortcuts</string>
     <string name="settings_enable_status_notification">Status Notification</string>
     <string name="settings_enable_status_notification_summary">Show a notification that can open parasitic manager</string>
+    <string name="settings_repo_source">Module repository source</string>
+    <string name="repo_source_auto">Automatic</string>
+    <string name="repo_source_site">Main site (modules.lsposed.org)</string>
+    <string name="repo_source_mirror">Mirror (backup.modules.lsposed.org)</string>
     <string name="settings_update_channel">Update channel</string>
     <string name="settings_ignored_module_updates">Ignored module updates</string>
     <string name="settings_ignored_module_updates_summary">Manage modules whose update notifications are hidden</string>

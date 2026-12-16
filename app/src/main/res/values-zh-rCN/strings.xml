@@ -205,6 +205,10 @@
     <string name="settings_unsupported_pin_shortcut_summary">当前默认桌面不支持固定快捷方式</string>
     <string name="settings_enable_status_notification">状态通知</string>
     <string name="settings_enable_status_notification_summary">显示一个通知以打开寄生管理器</string>
+    <string name="settings_repo_source">模块仓库源</string>
+    <string name="repo_source_auto">自动选择</string>
+    <string name="repo_source_site">主站（modules.lsposed.org）</string>
+    <string name="repo_source_mirror">镜像站（backup.modules.lsposed.org）</string>
     <string name="settings_update_channel">模块更新通道</string>
     <string name="settings_ignored_module_updates">已忽略的模块更新</string>
     <string name="settings_ignored_module_updates_summary">管理已隐藏更新提示的模块</string>
