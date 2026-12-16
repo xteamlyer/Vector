@@ -483,16 +483,24 @@ object ConfigCache {
                   val pkg = PackageParser().parsePackage(File(apkPath), 0, false)
                   module.applicationInfo = pkg.applicationInfo
                 }
-                .onFailure {
-                  Log.w(TAG, "PackageParser failed for $apkPath, reading manifest", it)
+                .onFailure { packageParserFailure ->
                   module.applicationInfo =
                       runCatching {
-                            val global = FileSystem.toGlobalNamespace(apkPath)
-                            BootstrapManifest.read(if (global.isFile) global.path else apkPath, pkgName)
-                                .apply { publicSourceDir = apkPath }
+                            BootstrapManifest.readWithFallback(
+                                FileSystem.toGlobalNamespace(apkPath).path, apkPath, pkgName)
+                          }
+                          .onSuccess {
+                            Log.w(
+                                TAG,
+                                "PackageParser failed for $apkPath, used manifest",
+                                packageParserFailure)
                           }
                           .getOrElse { cause ->
-                            Log.w(TAG, "Manifest unavailable for $apkPath", cause)
+                            packageParserFailure.addSuppressed(cause)
+                            Log.w(
+                                TAG,
+                                "PackageParser and manifest fallback failed for $apkPath",
+                                packageParserFailure)
                             ApplicationInfo().apply { packageName = pkgName }
                           }
                 }
